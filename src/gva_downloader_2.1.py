@@ -53,6 +53,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -159,6 +160,8 @@ DOWNLOAD_PERF_OPTS: Dict[str, Any] = {
     "concurrent_fragment_downloads": CONCURRENT_FRAGMENT_DOWNLOADS,
     "http_chunk_size": HTTP_CHUNK_SIZE,
     "socket_timeout": SOCKET_TIMEOUT,
+    "retries": 3,
+    "fragment_retries": 3,
 }
 
 # Windows reserved device names that are unsafe as filenames.
@@ -881,7 +884,7 @@ class UI:
             ("2", "🎵  Download Audio"),
             ("3", "📜  Playlist Download (Video/Audio)"),
             ("4", "🔍  Search YouTube & Download"),
-            ("5", "📁  Batch Downloads (List/File)"),
+            ("5", "📁  Batch Downloads / Resume"),
             ("6", "ℹ️  Media Information"),
             ("7", "🕘  Download History"),
             ("8", "⚙️  Settings"),
@@ -1453,6 +1456,25 @@ class ProgressHookBridge:
 # BASE DOWNLOADER
 # =====================================================================
 
+def download_file(url, opts, audio_format=None):
+    """Use yt-dlp's final, post-conversion path, including moved files."""
+    completed = []
+    options = {**opts, "post_hooks": [*opts.get("post_hooks", []), completed.append]}
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(url, download=True)
+        if not info:
+            raise RuntimeError("No media information returned")
+        if completed:
+            path = Path(completed[-1])
+        else:
+            path = Path(ydl.prepare_filename(info))
+            if audio_format:
+                path = path.with_suffix("." + audio_format)
+        if not path.is_file():
+            raise FileNotFoundError("Could not verify the final media file")
+        return path, info
+
+
 class BaseDownloader:
     """Shared behaviour for all downloader flows.
 
@@ -1619,7 +1641,7 @@ class BaseDownloader:
 class Downloader(BaseDownloader):
     media_kind = "video"
 
-    def run(self, input_url: Optional[str] = None) -> None:
+    def run(self, input_url: Optional[str] = None) -> Optional[bool]:
         self.ui.rule("Download Video")
         url = input_url or Prompt.ask("Paste Video URL")
         if not Validator.is_valid_url(url):
@@ -1740,21 +1762,11 @@ class Downloader(BaseDownloader):
                 output_path=str(path),
             )
             logger.info("Video download completed: %s -> %s", url, path)
+            return True
 
     def _execute_download(self, url: str, opts: Dict[str, Any]) -> Tuple[Optional[Path], Optional[Dict[str, Any]]]:
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                if not info:
-                    return None, None
-                filename = ydl.prepare_filename(info)
-                final_path = Path(filename)
-                if not final_path.exists():
-                    for ext in (".mp4", ".mkv", ".webm"):
-                        candidate = final_path.with_suffix(ext)
-                        if candidate.exists():
-                            return candidate, info
-                return final_path, info
+            return download_file(url, opts)
         except Exception as exc:
             self.ui.error(YtDlpErrorTranslator.translate(exc))
             logger.exception("Video download failed for %s", url)
@@ -1768,7 +1780,7 @@ class Downloader(BaseDownloader):
 class AudioDownloader(BaseDownloader):
     media_kind = "audio"
 
-    def run(self, input_url: Optional[str] = None) -> None:
+    def run(self, input_url: Optional[str] = None) -> Optional[bool]:
         self.ui.rule("Download Audio")
         url = input_url or Prompt.ask("Paste Video/Audio URL")
         if not Validator.is_valid_url(url):
@@ -1838,22 +1850,15 @@ class AudioDownloader(BaseDownloader):
                 website=str(actual_info.get("extractor_key", "Unknown")),
                 media_type="audio",
                 quality=f"{bitrate_label}",
-                fmt=fmt_choice,
+                fmt=path.suffix.lstrip("."),
                 output_path=str(path),
             )
             logger.info("Audio download completed: %s -> %s", url, path)
+            return True
 
     def _execute_download(self, url: str, opts: Dict[str, Any], ext: str) -> Tuple[Optional[Path], Optional[Dict[str, Any]]]:
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                if not info:
-                    return None, None
-                filename = ydl.prepare_filename(info)
-                final_path = Path(filename).with_suffix(f".{ext}")
-                if not final_path.exists() and Path(filename).exists():
-                    final_path = Path(filename)
-                return final_path, info
+            return download_file(url, opts, ext)
         except Exception as exc:
             self.ui.error(YtDlpErrorTranslator.translate(exc))
             logger.exception("Audio download failed for %s", url)
@@ -1967,43 +1972,40 @@ class PlaylistDownloader(BaseDownloader):
     def _process_playlist_loop(self, entries: List[Dict[str, Any]], indices: List[int], opts: Dict[str, Any],
                                 label: str, media_type: str, fmt: str) -> None:
         success = 0
-        for i in indices:
+        for position, i in enumerate(indices, 1):
             entry = entries[i - 1]
             entry_url = entry.get("url") or entry.get("webpage_url") or entry.get("id")
             if entry_url and not str(entry_url).startswith("http"):
                 entry_url = f"https://www.youtube.com/watch?v={entry_url}"
 
             title = entry.get("title", f"Track {i}")
-            self.ui.rule(f"[{i}/{len(indices)}] {title}")
+            self.ui.rule(f"[{position}/{len(indices)}] {title}")
+            if not entry_url:
+                self.ui.warning(f"Item {i} has no URL")
+                continue
+            item_opts = dict(opts)
+            item_opts["outtmpl"] = opts["outtmpl"].replace("%(playlist_index)s", str(i))
 
             with self.ui.build_progress() as progress:
                 bridge = ProgressHookBridge(progress, self.ui)
-                opts["progress_hooks"] = [bridge.hook]
-                opts["postprocessor_hooks"] = [bridge.post_hook]
+                item_opts["progress_hooks"] = [bridge.hook]
+                item_opts["postprocessor_hooks"] = [bridge.post_hook]
                 try:
-                    with yt_dlp.YoutubeDL(opts) as ydl:
-                        info = ydl.extract_info(entry_url, download=True)
-                        if info:
-                            success += 1
-                            filename = ydl.prepare_filename(info)
-                            output_path = Path(filename)
-                            if media_type == "video" and not output_path.exists():
-                                for ext in (".mp4", ".mkv", ".webm"):
-                                    candidate = output_path.with_suffix(ext)
-                                    if candidate.exists():
-                                        output_path = candidate
-                                        break
-                            actual_ext = output_path.suffix.lstrip(".") or fmt
-                            self.history.add(
-                                title=title, url=str(entry_url), website="Playlist",
-                                media_type=media_type, quality=label, fmt=actual_ext,
-                                output_path=str(output_path),
-                            )
+                    path, _ = download_file(
+                        entry_url, item_opts, fmt if media_type == "audio" else None
+                    )
+                    self.history.add(
+                        title=title, url=str(entry_url), website="Playlist",
+                        media_type=media_type, quality=label, fmt=path.suffix.lstrip("."),
+                        output_path=str(path),
+                    )
+                    success += 1
                 except Exception as exc:
                     self.ui.error(f"Failed item {i}: {YtDlpErrorTranslator.translate(exc)}")
                     logger.exception("Playlist item %s failed", i)
 
-        self.ui.success(f"Playlist batch complete! {success}/{len(indices)} downloaded successfully.")
+        report = self.ui.success if success == len(indices) else self.ui.warning
+        report(f"Playlist complete: {success}/{len(indices)} files verified.")
 
     def _extract_playlist(self, url: str) -> Optional[List[Dict[str, Any]]]:
         opts = {"quiet": True, "extract_flat": True, "skip_download": True, "cachedir": str(CACHE_DIR)}
@@ -2081,6 +2083,21 @@ class SearchDownloader:
             AudioDownloader(self.ui, self.settings, self.history).run(target_url)
 
 
+def save_queue(path, kind, urls):
+    """Checkpoint only unfinished links. Replace the old file atomically."""
+    if not urls:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as f:
+        temp = Path(f.name)
+        json.dump({"kind": kind, "urls": urls}, f)
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 class BatchDownloader:
     """Download multiple URLs from input list or file."""
 
@@ -2091,6 +2108,18 @@ class BatchDownloader:
 
     def run(self) -> None:
         self.ui.rule("Batch Downloader")
+        queue = HISTORY_DIR / "pending.json"
+        if queue.exists():
+            choice = Prompt.ask("Unfinished batch", choices=["resume", "discard", "back"], default="resume")
+            if choice == "back":
+                return
+            if choice == "resume":
+                data = json.loads(queue.read_text(encoding="utf-8"))
+                self.process(queue, data["kind"], data["urls"])
+                return
+            if not Confirm.ask("Discard pending links?", default=False):
+                return
+            queue.unlink()
         mode = Prompt.ask("Batch source", choices=["paste", "file"], default="paste")
         urls: List[str] = []
 
@@ -2115,12 +2144,31 @@ class BatchDownloader:
         self.ui.info(f"Found {len(urls)} valid URLs.")
         dl_type = Prompt.ask("Download all as", choices=["video", "audio"], default="video")
 
-        downloader = Downloader(self.ui, self.settings, self.history) if dl_type == "video" \
-            else AudioDownloader(self.ui, self.settings, self.history)
+        self.process(queue, dl_type, urls)
 
-        for idx, u in enumerate(urls, start=1):
-            self.ui.rule(f"Item {idx}/{len(urls)}")
-            downloader.run(u)
+    def process(self, queue, kind, urls):
+        if (kind not in ("audio", "video") or not isinstance(urls, list)
+                or not all(Validator.is_valid_url(url) for url in urls)):
+            self.ui.error("Invalid saved batch. Discard it to start again.")
+            return
+        downloader = (Downloader if kind == "video" else AudioDownloader)(
+            self.ui, self.settings, self.history
+        )
+        pending = list(urls)
+        save_queue(queue, kind, pending)
+        self.ui.info("Ctrl+C pauses this batch. Resume from option 5.")
+        try:
+            for idx, url in enumerate(urls, 1):
+                self.ui.rule(f"Item {idx}/{len(urls)}")
+                if downloader.run(url):
+                    pending.remove(url)
+                    save_queue(queue, kind, pending)
+        except KeyboardInterrupt:
+            self.ui.warning("Batch paused.")
+        if pending:
+            self.ui.warning(f"{len(pending)} unfinished links. Choose 5 to retry or discard.")
+        else:
+            self.ui.success("Batch complete.")
 
 
 # =====================================================================
@@ -2606,6 +2654,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--video", dest="video_url", default=None, help="Quick video download for URL.")
     parser.add_argument("--audio", dest="audio_url", default=None, help="Quick audio download for URL.")
     parser.add_argument("--info", dest="info_url", default=None, help="Show media information for URL only.")
+    parser.add_argument("--stats", action="store_true", help="Show download counts and storage.")
+    parser.add_argument("--desktop", action="store_true", help="Open the desktop batch editor.")
     parser.add_argument("--history", action="store_true", help="Print download history and exit.")
     parser.add_argument("--settings", action="store_true", help="Open the settings menu and exit.")
     parser.add_argument("--version", "-v", action="store_true", help="Show GVA Downloader version and exit.")
@@ -2670,6 +2720,39 @@ def uninstall_gva() -> None:
     console.print()
 
 
+def desktop_queue():
+    """Optional Tk editor. Downloads still use the terminal quality prompts."""
+    import tkinter as tk
+    from tkinter import ttk, messagebox
+
+    root = tk.Tk()
+    root.title("GVA Downloader • Batch editor")
+    frame = ttk.Frame(root, padding=18)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="Paste one media URL per line").pack(anchor="w")
+    editor = tk.Text(frame, width=68, height=12, wrap="none")
+    editor.pack(fill="both", expand=True, pady=12)
+    kind = tk.StringVar(value="video")
+    for value in ("video", "audio"):
+        ttk.Radiobutton(frame, text=value.title(), value=value, variable=kind).pack(side="left")
+
+    def save():
+        urls = [line.strip() for line in editor.get("1.0", "end").splitlines() if line.strip()]
+        if not urls or not all(Validator.is_valid_url(u) for u in urls):
+            messagebox.showerror("Invalid links", "Enter one valid HTTP or HTTPS URL per line.")
+            return
+        queue = HISTORY_DIR / "pending.json"
+        if queue.exists():
+            messagebox.showwarning("Unfinished batch", "Resume or discard your batch in option 5 first.")
+            return
+        save_queue(queue, kind.get(), urls)
+        messagebox.showinfo("Batch saved", "Open option 5 in the terminal and choose resume.")
+        root.destroy()
+
+    ttk.Button(frame, text="Save queue", command=save).pack(side="right")
+    root.mainloop()
+
+
 def main() -> None:
     parser = build_arg_parser()
     args = parser.parse_args()
@@ -2683,7 +2766,12 @@ def main() -> None:
             uninstall_gva()
             return
 
-        if args.video_url:
+        if args.stats:
+            ui, settings, history = _build_app_context()
+            ui.dashboard_stats(history, settings)
+        elif args.desktop:
+            desktop_queue()
+        elif args.video_url:
             quick_video(args.video_url)
         elif args.audio_url:
             quick_audio(args.audio_url)
