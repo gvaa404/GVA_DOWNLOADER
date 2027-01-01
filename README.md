@@ -2,6 +2,14 @@
 
 A polished, terminal-based media downloader built on [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Rich](https://github.com/Textualize/rich). Fully **portable** — everything the app owns lives inside its own folder, and it runs the same way on **Windows, Linux, macOS, and Android (Termux)**.
 
+## Demo
+
+[![GVA Downloader v2.1 terminal menu on Windows](docs/demo/terminal.jpg)](https://gva.dpdns.org/projects/gva-downloader/#demo)
+
+[**Watch the 1:03 demo**](https://gva.dpdns.org/projects/gva-downloader/#demo) · [Original MP4 in this repository](docs/demo/gva-downloader.mp4)
+
+Search YouTube from the terminal, select 1080p, follow the download and play the saved video from history. The recording shows the earlier menu. In the current version, enter `0` to go back or exit.
+
 ## Features
 
 - 🎬 Video downloads with dynamic, real quality options (up to 4K where available)
