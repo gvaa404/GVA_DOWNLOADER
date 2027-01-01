@@ -16,6 +16,19 @@ A polished, terminal-based media downloader built on [yt-dlp](https://github.com
 - 🔗 **Direct URL / share-to-download**: run with a URL as an argument, or share a video straight from the YouTube app on Android
 - 📂 One portable application folder — copy it anywhere and it keeps working
 
+## Batch recovery and statistics
+
+Use option 5 to start a batch. Press Ctrl+C to pause and choose 5 again to resume.
+Completed links leave the queue. Failed, skipped and interrupted links stay in
+`history/pending.json` until retried or discarded. Resume restarts the current
+item's prompts. Keep that file private if your URLs contain access tokens.
+Use one GVA process at a time.
+
+- `gvad --desktop` opens an optional Tk queue editor. Save links there and run option 5 in the terminal. Linux users may need python3-tk.
+- `gvad --stats` shows counts and space used in the download folder. Live speed appears during transfers.
+- Playlist progress counts only the selected tracks. Filenames keep the original track number and history uses the final converted file.
+- From a checkout, run `python -m unittest discover -s tests -v` for offline checks.
+
 ## Requirements
 
 - Python 3.9+
@@ -24,12 +37,14 @@ A polished, terminal-based media downloader built on [yt-dlp](https://github.com
 
 ## Linux Installation
 
-### One-command installer
+### Install from a checkout
 
 For Linux Mint, Ubuntu, Debian, and compatible Debian-based systems:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gvaa404/GVA_DOWNLOADER/main/install_linux.sh | bash
+git clone https://github.com/gvaa404/GVA_DOWNLOADER.git
+cd GVA_DOWNLOADER
+bash install_linux.sh
 ```
 
 Then start GVA:
@@ -108,7 +123,7 @@ FFmpeg is required. The Windows installer checks for it and installs it with Win
 
 ## Termux Installation
 
-### One-command installer
+### Install from a checkout
 
 Run:
 

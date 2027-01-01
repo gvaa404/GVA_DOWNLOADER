@@ -2,12 +2,12 @@
 set -euo pipefail
 
 # ============================================================
-# GVA Downloader v2.0 - Linux Installer
+# GVA Downloader v2.1 - Linux Installer
 # Linux Mint / Ubuntu / Debian based systems
 # ============================================================
 
 APP_NAME="GVA Downloader"
-APP_VERSION="2.0"
+APP_VERSION="2.1"
 
 INSTALL_DIR="${HOME}/.local/share/gva-downloader"
 BIN_DIR="${HOME}/.local/bin"
@@ -15,7 +15,7 @@ VENV_DIR="${INSTALL_DIR}/venv"
 LAUNCHER="${BIN_DIR}/gvad"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-SOURCE_FILE="${SCRIPT_DIR}/src/gva_downloader_2.0.py"
+SOURCE_FILE="${SCRIPT_DIR}/src/gva_downloader_2.1.py"
 REQUIREMENTS_FILE="${SCRIPT_DIR}/requirements.txt"
 
 # ---------- Colors ----------
@@ -230,6 +230,8 @@ show_help() {
     echo
     echo "Usage:"
     echo "  gvad                 Start GVA Downloader"
+    echo "  gvad --stats         View download statistics"
+    echo "  gvad --desktop       Open the batch editor"
     echo "  gvad --version       Show GVA version"
     echo "  gvad --uninstall     Uninstall GVA Downloader"
     echo "  gvad --help          Show this help"
