@@ -62,7 +62,7 @@ try:
     from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
-    from rich.prompt import Prompt, Confirm
+    from rich.prompt import Prompt
     from rich.align import Align
     from rich.text import Text
     from rich.rule import Rule
@@ -468,45 +468,28 @@ class Theme:
 # =====================================================================
 # BACK NAVIGATION
 # =====================================================================
-# A tiny, reusable "go back one step" feature. Multi-step flows (Download
-# Video/Audio, Playlist, Search, Batch, Settings, History) ask several
-# questions in a row. Instead of forcing the user to Ctrl+C and lose the
-# whole flow if they picked the wrong thing, typing 'b' at any of these
-# prompts raises GoBack, which the flow catches to return to the previous
-# menu cleanly.
-
 class GoBack(Exception):
-    """Raised when the user types 'b' at a back-aware prompt."""
+    """Return to the nearest menu without applying a partially entered choice."""
 
 
-class BackAsk:
-    """Wraps rich's Prompt/Confirm so any prompt can also accept 'b' (back)."""
+def ask(question: str, choices: Optional[List[str]] = None, default: str = "",
+        *, show_choices: bool = True) -> str:
+    hint = f"{question} [dim](0 to go back)[/dim]"
+    valid = [*choices, "0", "b", "back"] if choices is not None else None
+    answer = Prompt.ask(hint, choices=valid, default=default, show_choices=show_choices)
+    if answer.strip().lower() in ("0", "b", "back"):
+        raise GoBack()
+    return answer
 
-    def __init__(self, ui: "UI") -> None:
-        self.ui = ui
 
-    def text(self, question: str, default: Optional[str] = None) -> str:
-        hint = f"{question} [dim](or 'b' to go back)[/dim]"
-        answer = Prompt.ask(hint, default=default if default is not None else "")
-        if answer.strip().lower() in ("b", "back"):
-            raise GoBack()
-        return answer
-
-    def choice(self, question: str, choices: List[str], default: Optional[str] = None) -> str:
-        hint = f"{question} [dim](or 'b' to go back)[/dim]"
-        answer = Prompt.ask(hint, choices=choices + ["b"], default=default, show_choices=False)
-        if answer.strip().lower() == "b":
-            raise GoBack()
-        return answer
-
-    def confirm(self, question: str, default: bool = True) -> bool:
-        # Confirm.ask doesn't take arbitrary strings, so offer a lightweight
-        # yes/no/back prompt instead when back-navigation matters here.
-        hint = f"{question} [dim](y/n, or 'b' to go back)[/dim]"
-        answer = Prompt.ask(hint, default="y" if default else "n").strip().lower()
-        if answer in ("b", "back"):
-            raise GoBack()
-        return answer in ("y", "yes", "true", "1")
+def confirm(question: str, default: bool = True) -> bool:
+    while True:
+        answer = ask(f"{question} (y/n)", default="y" if default else "n").strip().lower()
+        if answer in ("y", "yes", "true", "1"):
+            return True
+        if answer in ("n", "no", "false"):
+            return False
+        console.print("Enter y, n or 0.")
 
 
 class Validator:
@@ -891,7 +874,7 @@ class UI:
             ("9", "🛠️  Engine Maintenance (Update/Cache)"),
             ("10", "❓ Help"),
             ("11", "📖 About"),
-            ("12", "🚪 Exit"),
+            ("0", "🚪 Exit"),
         ]
         for num, desc in items:
             table.add_row(num, desc)
@@ -899,7 +882,7 @@ class UI:
 
     def press_enter(self) -> None:
         try:
-            Prompt.ask(f"[{self.theme.style('muted')}]↵  Press Enter to Continue[/]", default="")
+            Prompt.ask(f"[{self.theme.style('muted')}]↵  Press Enter or 0 to go back[/]", default="")
         except (KeyboardInterrupt, EOFError):
             raise
 
@@ -1489,7 +1472,6 @@ class BaseDownloader:
         self.ui = ui
         self.settings = settings
         self.history = history
-        self.back = BackAsk(ui)
 
     FFMPEG_GUIDE_URL = (
         "https://github.com/gvaa404/GVA_DOWNLOADER/blob/main/"
@@ -1524,13 +1506,10 @@ class BaseDownloader:
             style=self.ui.theme.style("warning"),
         )
 
-        try:
-            answer = self.back.confirm(
-                f"Continue {purpose} without FFmpeg?",
-                default=True,
-            )
-        except GoBack:
-            return False
+        answer = confirm(
+            f"Continue {purpose} without FFmpeg?",
+            default=True,
+        )
 
         if not answer:
             self.ui.info("Cancelled. Install FFmpeg using the guide and try again.")
@@ -1558,11 +1537,11 @@ class BaseDownloader:
     def ask_output_folder(self) -> Path:
         default = str(self.default_output_folder())
         self.ui.console.print(f"[{self.ui.theme.style('muted')}]Default Folder: {default}[/]")
-        use_default = self.back.confirm("Use default folder?", default=True)
+        use_default = confirm("Use default folder?", default=True)
         if use_default:
             folder = Path(default)
         else:
-            raw = self.back.text("Enter custom output folder path")
+            raw = ask("Enter custom output folder path")
             folder = Path(raw).expanduser()
         Utilities.ensure_dir(folder)
         return folder
@@ -1577,7 +1556,7 @@ class BaseDownloader:
         self.ui.console.print(table)
 
         valid_choices = [item[0] for item in ladder]
-        choice = self.back.choice("Select Quality Option", choices=valid_choices, default="1")
+        choice = ask("Select Quality Option", choices=valid_choices, default="1")
         for key, label, height in ladder:
             if key == choice:
                 return label, height
@@ -1593,7 +1572,7 @@ class BaseDownloader:
         self.ui.console.print(table)
 
         valid_choices = [item[0] for item in ladder]
-        choice = self.back.choice("Select Audio Quality Option", choices=valid_choices, default="1")
+        choice = ask("Select Audio Quality Option", choices=valid_choices, default="1")
         for key, label, abr in ladder:
             if key == choice:
                 return label, str(abr) if abr else "320"
@@ -1617,10 +1596,10 @@ class BaseDownloader:
             return stem
 
         self.ui.warning(f"File already exists: {existing[0].name}")
-        choice = Prompt.ask(
-            "1) Skip  2) Overwrite  3) Save with a new filename  4) Cancel",
+        choice = ask(
+            "1) Skip  2) Overwrite  3) Save with a new filename  0) Back",
             choices=["1", "2", "3", "4"],
-            default="1",
+            default="1", show_choices=False,
         )
         if choice == "1":
             self.ui.info("Skipped (file already exists).")
@@ -1628,7 +1607,7 @@ class BaseDownloader:
         if choice == "2":
             return stem
         if choice == "3":
-            new_name = Prompt.ask("Enter a new filename (without extension)", default=f"{stem} (1)")
+            new_name = ask("Enter a new filename (without extension)", default=f"{stem} (1)")
             return Utilities.sanitize_filename(new_name)
         self.ui.info("Cancelled.")
         return None
@@ -1643,7 +1622,7 @@ class Downloader(BaseDownloader):
 
     def run(self, input_url: Optional[str] = None) -> Optional[bool]:
         self.ui.rule("Download Video")
-        url = input_url or Prompt.ask("Paste Video URL")
+        url = input_url or ask("Paste Video URL")
         if not Validator.is_valid_url(url):
             self.ui.error("Invalid URL.")
             return
@@ -1656,16 +1635,12 @@ class Downloader(BaseDownloader):
         if not self.has_ffmpeg():
             self.ui.warning("No-FFmpeg mode: GVA will download the best single format that already contains video + audio.")
 
-        try:
-            label, height = self.ask_dynamic_quality(info)
-            subtitles = self.back.confirm("Download subtitles?", default=False)
-            embed_metadata = self.back.confirm("Embed metadata?", default=True)
-            embed_thumbnail = self.back.confirm("Embed thumbnail?", default=False)
-            sponsorblock = self.back.confirm("Use SponsorBlock (skip sponsor segments)?", default=False)
-            output_folder = self.ask_output_folder()
-        except GoBack:
-            self.ui.info("Went back — download cancelled, no changes made.")
-            return
+        label, height = self.ask_dynamic_quality(info)
+        subtitles = confirm("Download subtitles?", default=False)
+        embed_metadata = confirm("Embed metadata?", default=True)
+        embed_thumbnail = confirm("Embed thumbnail?", default=False)
+        sponsorblock = confirm("Use SponsorBlock (skip sponsor segments)?", default=False)
+        output_folder = self.ask_output_folder()
 
         ffmpeg_available = self.has_ffmpeg()
 
@@ -1782,7 +1757,7 @@ class AudioDownloader(BaseDownloader):
 
     def run(self, input_url: Optional[str] = None) -> Optional[bool]:
         self.ui.rule("Download Audio")
-        url = input_url or Prompt.ask("Paste Video/Audio URL")
+        url = input_url or ask("Paste Video/Audio URL")
         if not Validator.is_valid_url(url):
             self.ui.error("Invalid URL.")
             return
@@ -1795,15 +1770,11 @@ class AudioDownloader(BaseDownloader):
         if info is None:
             return
 
-        try:
-            bitrate_label, bitrate = self.ask_dynamic_audio_quality(info)
-            fmt_choice = self.back.choice("Output format", choices=[f.lower() for f in AUDIO_FORMATS], default="mp3")
-            embed_metadata = self.back.confirm("Embed metadata?", default=True)
-            embed_thumbnail = self.back.confirm("Embed thumbnail (cover art)?", default=False)
-            output_folder = self.ask_output_folder()
-        except GoBack:
-            self.ui.info("Went back — download cancelled, no changes made.")
-            return
+        bitrate_label, bitrate = self.ask_dynamic_audio_quality(info)
+        fmt_choice = ask("Output format", choices=[f.lower() for f in AUDIO_FORMATS], default="mp3")
+        embed_metadata = confirm("Embed metadata?", default=True)
+        embed_thumbnail = confirm("Embed thumbnail (cover art)?", default=False)
+        output_folder = self.ask_output_folder()
 
         title = str(info.get("title", "audio"))
         stem = self.resolve_duplicate(output_folder, title, [f".{fmt_choice}"])
@@ -1874,7 +1845,7 @@ class PlaylistDownloader(BaseDownloader):
 
     def run(self) -> None:
         self.ui.rule("Playlist Download")
-        url = Prompt.ask("Paste Playlist URL")
+        url = ask("Paste Playlist URL")
         if not Validator.is_valid_url(url):
             self.ui.error("Invalid URL.")
             return
@@ -1896,30 +1867,26 @@ class PlaylistDownloader(BaseDownloader):
             table.add_row("...", f"and {len(entries) - 10} more")
         self.ui.console.print(table)
 
-        try:
-            mode = self.back.choice("Download scope", choices=["entire", "range"], default="entire")
-            if mode == "range":
-                range_str = self.back.text(f"Enter range (e.g. 1-{len(entries)})")
-                if not Validator.is_valid_range(range_str, len(entries)):
-                    self.ui.error("Invalid range.")
-                    return
-                start, end = (int(x) for x in range_str.split("-"))
-                selected_indices = list(range(start, end + 1))
-            else:
-                selected_indices = list(range(1, len(entries) + 1))
+        mode = ask("Download scope", choices=["entire", "range"], default="entire")
+        if mode == "range":
+            range_str = ask(f"Enter range (e.g. 1-{len(entries)})")
+            if not Validator.is_valid_range(range_str, len(entries)):
+                self.ui.error("Invalid range.")
+                return
+            start, end = (int(x) for x in range_str.split("-"))
+            selected_indices = list(range(start, end + 1))
+        else:
+            selected_indices = list(range(1, len(entries) + 1))
 
-            download_type = self.back.choice("Download playlist as", choices=["video", "audio"], default="video")
-            self.media_kind = download_type
-            output_folder = self.ask_output_folder()
-        except GoBack:
-            self.ui.info("Went back — playlist download cancelled, no changes made.")
-            return
+        download_type = ask("Download playlist as", choices=["video", "audio"], default="video")
+        self.media_kind = download_type
+        output_folder = self.ask_output_folder()
 
         if download_type == "audio":
             if not self.check_ffmpeg():
                 return
-            fmt_choice = Prompt.ask("Audio format", choices=[f.lower() for f in AUDIO_FORMATS], default="mp3")
-            bitrate = Prompt.ask("Audio Quality Bitrate (kbps)", choices=["320", "256", "192", "128"], default="192")
+            fmt_choice = ask("Audio format", choices=[f.lower() for f in AUDIO_FORMATS], default="mp3")
+            bitrate = ask("Audio Quality Bitrate (kbps)", choices=["320", "256", "192", "128"], default="192")
 
             opts: Dict[str, Any] = {
                 "format": "bestaudio/best",
@@ -1943,7 +1910,7 @@ class PlaylistDownloader(BaseDownloader):
                 if not self.show_ffmpeg_warning("the playlist video download"):
                     return
 
-            quality = Prompt.ask("Preferred max video quality", choices=["1080", "720", "480", "best"], default="best")
+            quality = ask("Preferred max video quality", choices=["1080", "720", "480", "best"], default="best")
 
             if ffmpeg_available:
                 fmt = "bestvideo+bestaudio/best" if quality == "best" else f"bestvideo[height<={quality}]+bestaudio/best"
@@ -2034,7 +2001,7 @@ class SearchDownloader:
 
     def run(self) -> None:
         self.ui.rule("Search YouTube")
-        query = Prompt.ask("Enter search query")
+        query = ask("Enter search query")
         if not query.strip():
             return
 
@@ -2068,15 +2035,13 @@ class SearchDownloader:
             )
 
         self.ui.console.print(table)
-        choice_str = Prompt.ask("Select video number to download (0 to cancel)",
-                                 choices=[str(i) for i in range(len(entries) + 1)], default="1")
-        if choice_str == "0":
-            return
+        choice_str = ask("Select video number to download",
+                         choices=[str(i) for i in range(1, len(entries) + 1)], default="1")
 
         chosen = entries[int(choice_str) - 1]
         target_url = chosen.get("url") or f"https://www.youtube.com/watch?v={chosen.get('id')}"
 
-        dl_type = Prompt.ask("Download as", choices=["video", "audio"], default="video")
+        dl_type = ask("Download as", choices=["video", "audio"], default="video")
         if dl_type == "video":
             Downloader(self.ui, self.settings, self.history).run(target_url)
         else:
@@ -2110,21 +2075,19 @@ class BatchDownloader:
         self.ui.rule("Batch Downloader")
         queue = HISTORY_DIR / "pending.json"
         if queue.exists():
-            choice = Prompt.ask("Unfinished batch", choices=["resume", "discard", "back"], default="resume")
-            if choice == "back":
-                return
+            choice = ask("Unfinished batch", choices=["resume", "discard"], default="resume")
             if choice == "resume":
                 data = json.loads(queue.read_text(encoding="utf-8"))
                 self.process(queue, data["kind"], data["urls"])
                 return
-            if not Confirm.ask("Discard pending links?", default=False):
+            if not confirm("Discard pending links?", default=False):
                 return
             queue.unlink()
-        mode = Prompt.ask("Batch source", choices=["paste", "file"], default="paste")
+        mode = ask("Batch source", choices=["paste", "file"], default="paste")
         urls: List[str] = []
 
         if mode == "file":
-            filepath = Prompt.ask("Enter text file path containing URLs")
+            filepath = ask("Enter text file path containing URLs")
             path = Path(filepath).expanduser()
             if not path.exists():
                 self.ui.error("File not found.")
@@ -2133,7 +2096,7 @@ class BatchDownloader:
                     if line.strip() and Validator.is_valid_url(line.strip())]
         else:
             self.ui.info("Paste URLs separated by space or commas:")
-            raw = Prompt.ask("URLs")
+            raw = ask("URLs")
             raw_list = raw.replace(",", " ").split()
             urls = [u.strip() for u in raw_list if Validator.is_valid_url(u.strip())]
 
@@ -2142,7 +2105,7 @@ class BatchDownloader:
             return
 
         self.ui.info(f"Found {len(urls)} valid URLs.")
-        dl_type = Prompt.ask("Download all as", choices=["video", "audio"], default="video")
+        dl_type = ask("Download all as", choices=["video", "audio"], default="video")
 
         self.process(queue, dl_type, urls)
 
@@ -2156,7 +2119,7 @@ class BatchDownloader:
         )
         pending = list(urls)
         save_queue(queue, kind, pending)
-        self.ui.info("Ctrl+C pauses this batch. Resume from option 5.")
+        self.ui.info("Enter 0 at a prompt or press Ctrl+C during a transfer to pause this batch. Resume from option 5.")
         try:
             for idx, url in enumerate(urls, 1):
                 self.ui.rule(f"Item {idx}/{len(urls)}")
@@ -2187,12 +2150,12 @@ class EngineMaintenance:
         table.add_row("1", "Update yt-dlp library")
         table.add_row("2", "Clear yt-dlp Cache")
         table.add_row("3", "Clear GVA Cache && Temp Folders")
-        table.add_row("4", "Back")
+        table.add_row("0", "Back")
         self.ui.console.print(table)
 
-        choice = Prompt.ask("Select action", choices=["1", "2", "3", "4", "b"], default="1")
-        if choice == "b":
-            choice = "4"
+        choice = ask("Select action", choices=["1", "2", "3", "4"], default="1", show_choices=False)
+        if choice == "4":  # Legacy Back shortcut
+            raise GoBack()
         if choice == "1":
             with self.ui.console.status("[bold cyan]Updating yt-dlp..."):
                 try:
@@ -2264,41 +2227,40 @@ class Menu:
             table.add_row("4", "📂  Open Download Location")
             table.add_row("5", "🗑️  Delete History Entry")
             table.add_row("6", "🧹  Clear History")
-            table.add_row("7", "↩️  Back")
+            table.add_row("0", "↩️  Back")
             self.ui.console.print(table)
 
-            choice = Prompt.ask("Select option", choices=["1", "2", "3", "4", "5", "6", "7", "b"], default="7")
-            if choice == "b":
-                choice = "7"
-            if choice == "1":
-                self._render_history(self.history.entries)
-            elif choice == "2":
-                query = Prompt.ask("Search term")
-                results = self.history.search(query)
-                self._render_history([e for _, e in results])
-            elif choice == "3":
-                self._play_history_entries(self.history.entries)
-            elif choice == "4":
-                Utilities.open_folder(self.settings.get_download_root())
-            elif choice == "5":
-                if not self.history.entries:
-                    self.ui.info("No download history yet.")
-                    continue
-                self._render_history(self.history.entries)
-                idx_str = Prompt.ask(
-                    "Entry number to delete (0 to cancel)",
-                    choices=[str(i) for i in range(len(self.history.entries) + 1)],
-                    default="0",
-                )
-                if idx_str != "0":
+            choice = Prompt.ask("Select option", choices=[str(i) for i in range(8)] + ["b", "back"],
+                                default="0", show_choices=False)
+            if choice in ("0", "7", "b", "back"):
+                return
+            try:
+                if choice == "1":
+                    self._render_history(self.history.entries)
+                elif choice == "2":
+                    query = ask("Search term")
+                    results = self.history.search(query)
+                    self._render_history([e for _, e in results])
+                elif choice == "3":
+                    self._play_history_entries(self.history.entries)
+                elif choice == "4":
+                    Utilities.open_folder(self.settings.get_download_root())
+                elif choice == "5":
+                    if not self.history.entries:
+                        self.ui.info("No download history yet.")
+                        continue
+                    self._render_history(self.history.entries)
+                    idx_str = ask("Entry number to delete",
+                                  choices=[str(i) for i in range(1, len(self.history.entries) + 1)],
+                                  default="0")
                     if self.history.delete(int(idx_str) - 1):
                         self.ui.success("Entry deleted.")
-            elif choice == "6":
-                if Confirm.ask("Clear entire history?", default=False):
-                    self.history.clear()
-                    self.ui.success("History cleared.")
-            else:
-                return
+                elif choice == "6":
+                    if confirm("Clear entire history?", default=False):
+                        self.history.clear()
+                        self.ui.success("History cleared.")
+            except GoBack:
+                continue
 
     def _play_history_entries(self, entries: List[HistoryEntry]) -> None:
         """Show history, let the user choose one item, and open it in the player."""
@@ -2307,10 +2269,8 @@ class Menu:
             return
 
         self._render_history(entries)
-        choices = [str(i) for i in range(len(entries) + 1)]
-        idx_str = Prompt.ask("Enter entry number to play (0 to cancel)", choices=choices, default="0")
-        if idx_str == "0":
-            return
+        choices = [str(i) for i in range(1, len(entries) + 1)]
+        idx_str = ask("Enter entry number to play", choices=choices, default="0")
 
         entry = entries[int(idx_str) - 1]
         media_path = Path(entry.output_path).expanduser()
@@ -2357,47 +2317,49 @@ class Menu:
             table.add_row("4", "🎨 Theme", self.settings.data.theme)
             table.add_row("5", "♻️  Overwrite Existing Files", "On" if self.settings.data.overwrite_existing else "Off")
             table.add_row("6", "🧯 Reset Settings", "")
-            table.add_row("7", "↩️  Back", "")
+            table.add_row("0", "↩️  Back", "")
             self.ui.console.print(table)
 
-            choice = Prompt.ask("Setting choice", choices=[str(i) for i in range(1, 8)] + ["b"], default="7")
-            if choice == "b":
-                choice = "7"
-            if choice == "1":
-                self.ui.console.print(f"[{self.ui.theme.style('muted')}]Current: {self.settings.get_download_root()}[/]")
-                folder = Prompt.ask("Enter new download folder (relative or absolute path)",
-                                     default=self.settings.data.download_folder)
-                self.settings.set_download_root(folder)
-                self.ui.success(f"Download folder updated. videos/ and audios/ created under: "
-                                 f"{self.settings.get_download_root()}")
-            elif choice == "2":
-                q = Prompt.ask("Default video quality label (e.g. 'Best Available', '1080p')",
-                                default=self.settings.data.default_video_quality)
-                self.settings.data.default_video_quality = q
-                self.settings.save()
-                self.ui.success("Default video quality updated.")
-            elif choice == "3":
-                q = Prompt.ask("Default audio quality label (e.g. 'Best Available', '192 kbps')",
-                                default=self.settings.data.default_audio_quality)
-                self.settings.data.default_audio_quality = q
-                self.settings.save()
-                self.ui.success("Default audio quality updated.")
-            elif choice == "4":
-                t = Prompt.ask("Theme", choices=list(Theme.THEMES.keys()), default="default")
-                self.settings.data.theme = t
-                self.ui.theme = Theme(t)
-                self.settings.save()
-                self.ui.success("Theme updated.")
-            elif choice == "5":
-                self.settings.data.overwrite_existing = Confirm.ask("Overwrite existing files?", default=False)
-                self.settings.save()
-            elif choice == "6":
-                if Confirm.ask("Reset all settings to defaults?", default=False):
-                    self.settings.reset()
-                    self.ui.theme = Theme(self.settings.data.theme)
-                    self.ui.success("Settings reset to defaults.")
-            else:
+            choice = Prompt.ask("Setting choice", choices=[str(i) for i in range(8)] + ["b", "back"],
+                                default="0", show_choices=False)
+            if choice in ("0", "7", "b", "back"):
                 return
+            try:
+                if choice == "1":
+                    self.ui.console.print(f"[{self.ui.theme.style('muted')}]Current: {self.settings.get_download_root()}[/]")
+                    folder = ask("Enter new download folder (relative or absolute path)",
+                                         default=self.settings.data.download_folder)
+                    self.settings.set_download_root(folder)
+                    self.ui.success(f"Download folder updated. videos/ and audios/ created under: "
+                                     f"{self.settings.get_download_root()}")
+                elif choice == "2":
+                    q = ask("Default video quality label (e.g. 'Best Available', '1080p')",
+                                    default=self.settings.data.default_video_quality)
+                    self.settings.data.default_video_quality = q
+                    self.settings.save()
+                    self.ui.success("Default video quality updated.")
+                elif choice == "3":
+                    q = ask("Default audio quality label (e.g. 'Best Available', '192 kbps')",
+                                    default=self.settings.data.default_audio_quality)
+                    self.settings.data.default_audio_quality = q
+                    self.settings.save()
+                    self.ui.success("Default audio quality updated.")
+                elif choice == "4":
+                    t = ask("Theme", choices=list(Theme.THEMES.keys()), default="default")
+                    self.settings.data.theme = t
+                    self.ui.theme = Theme(t)
+                    self.settings.save()
+                    self.ui.success("Theme updated.")
+                elif choice == "5":
+                    self.settings.data.overwrite_existing = confirm("Overwrite existing files?", default=False)
+                    self.settings.save()
+                elif choice == "6":
+                    if confirm("Reset all settings to defaults?", default=False):
+                        self.settings.reset()
+                        self.ui.theme = Theme(self.settings.data.theme)
+                        self.ui.success("Settings reset to defaults.")
+            except GoBack:
+                continue
 
     def show_help(self) -> None:
         self.ui.rule("Help & Info")
@@ -2408,8 +2370,8 @@ class Menu:
             "• Direct URL: python gva_downloader.py \"<url>\" opens a quick download menu.\n"
             "• History: Select ▶ Play History Item to open any downloaded media in your default player.\n"
             "• Engine Maintenance: Keep yt-dlp updated to prevent extraction failures.\n"
-            "• Go Back: Inside Video/Audio/Playlist download steps, type 'b' at any prompt instead of "
-            "an answer to back out of that download — nothing is saved and you return to the previous menu.",
+            "• Navigation: Enter 0 to exit the main menu or go back from a prompt. "
+            "Unfinished batch links stay in the queue.",
             title="💡 Hints & Features",
         )
 
@@ -2452,7 +2414,7 @@ class Application:
                 self.ui.clear()
                 self.ui.show_logo()
                 self.ui.console.print(self.ui.main_menu())
-                choice = Prompt.ask("Select an option", choices=[str(i) for i in range(1, 13)], show_choices=False)
+                choice = Prompt.ask("Select an option (0 to exit)", choices=[str(i) for i in range(13)], show_choices=False)
 
                 if choice == "1":
                     Downloader(self.ui, self.settings, self.history).run()
@@ -2465,22 +2427,24 @@ class Application:
                 elif choice == "5":
                     BatchDownloader(self.ui, self.settings, self.history).run()
                 elif choice == "6":
-                    url = Prompt.ask("Paste URL")
+                    url = ask("Paste URL")
                     if Validator.is_valid_url(url):
                         VideoInfo(self.ui).show(url)
                     else:
                         self.ui.error("Invalid URL.")
                 elif choice == "7":
                     self.menu.history_menu()
+                    continue
                 elif choice == "8":
                     self.menu.settings_menu()
+                    continue
                 elif choice == "9":
                     EngineMaintenance(self.ui).run()
                 elif choice == "10":
                     self.menu.show_help()
                 elif choice == "11":
                     self.menu.show_about()
-                elif choice == "12":
+                elif choice in ("0", "12"):
                     self.ui.panel(
                         "Thanks for using GVA Downloader! 👋\nYour downloads are safe in:\n"
                         f"[bold]{self.settings.get_download_root()}[/bold]",
@@ -2489,13 +2453,15 @@ class Application:
                     )
                     self.running = False
 
+            except GoBack:
+                continue
             except KeyboardInterrupt:
                 self.ui.warning("Cancelled.")
             except Exception as exc:
                 logger.exception("Main loop error")
                 self.ui.error(f"Error: {exc}")
 
-            if self.running and choice != "12":
+            if self.running:
                 self.ui.press_enter()
 
     def run(self) -> None:
@@ -2545,10 +2511,10 @@ def handle_direct_url(url: str) -> None:
     table.add_row("2", "Download Audio")
     table.add_row("3", "Download Best Quality")
     table.add_row("4", "View Information")
-    table.add_row("5", "Cancel")
+    table.add_row("0", "Back")
     ui.console.print(table)
 
-    choice = Prompt.ask("Choose", choices=["1", "2", "3", "4", "5"], default="1")
+    choice = ask("Choose", choices=["1", "2", "3", "4", "5"], default="1", show_choices=False)
     if choice == "1":
         Downloader(ui, settings, history).run(url)
     elif choice == "2":
@@ -2788,6 +2754,8 @@ def main() -> None:
         else:
             app = Application()
             app.run()
+    except GoBack:
+        return
     except KeyboardInterrupt:
         console.print("\n[bold yellow]⚠️ Exiting. Goodbye![/]")
         sys.exit(0)

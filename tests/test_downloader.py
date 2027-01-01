@@ -65,3 +65,44 @@ class Downloads(unittest.TestCase):
         with patch.object(gva.AudioDownloader, "run") as run:
             dl.process(self.root / "pending.json", "audio", ["invalid"])
         run.assert_not_called()
+
+
+class Navigation(unittest.TestCase):
+    def test_main_and_submenus(self):
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            # Start at the menu so an optional FFmpeg warning cannot consume the first key.
+            shutil.copy(gva.__file__, Path(tmp) / "downloader.py")
+            # Every submenu must return immediately, without a second Enter.
+            inputs = ["1", "0", "2", "0", "3", "0", "4", "0", "5", "0", "6", "0",
+                      "7", "2", "0", "6", "0", "0", "8", "1", "0", "5", "0", "0",
+                      "9", "0", "0"]
+            result = subprocess.run(
+                [sys.executable, "-X", "utf8", "-c",
+                 "from downloader import Application; Application().main_loop()"], cwd=tmp,
+                input="\n".join(inputs) + "\n", capture_output=True, encoding="utf-8",
+                timeout=20, check=True,
+            )
+            self.assertEqual(result.stdout.count("Select an option"), 10)
+            self.assertIn("See you soon", result.stdout)
+            self.assertNotIn("Press Enter or 0", result.stdout)
+            self.assertNotIn("Invalid URL", result.stdout)
+            self.assertNotIn("History cleared", result.stdout)
+            self.assertNotIn("Download folder updated", result.stdout)
+
+    def test_back_keeps_pending_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = Path(tmp) / "pending.json"
+            batch = gva.BatchDownloader(MagicMock(), MagicMock(), MagicMock())
+            urls = ["https://example.org/1", "https://example.org/2"]
+            with patch.object(gva.Downloader, "run", side_effect=[True, gva.GoBack]):
+                with self.assertRaises(gva.GoBack):
+                    batch.process(queue, "video", urls)
+            self.assertEqual(json.loads(queue.read_text())["urls"], urls[1:])
+
+    def test_confirmation_and_old_back_keys(self):
+        for key in ("0", "b", "back"):
+            with self.subTest(key=key), patch.object(gva.Prompt, "ask", return_value=key):
+                with self.assertRaises(gva.GoBack):
+                    gva.confirm("Overwrite?", default=True)

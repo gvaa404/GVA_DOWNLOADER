@@ -210,8 +210,10 @@ python src/gva_downloader_2.1.py
 9. 🛠️ Engine Maintenance
 10. ❓ Help
 11. 📖 About
-12. 🚪 Exit
+0. 🚪 Exit
 ```
+
+Type **0** and press **Enter** to go back from a submenu or cancel a prompt. At the main menu, **0** exits GVA. Unfinished batch links remain available under option 5.
 
 ## Direct URL Usage
 
