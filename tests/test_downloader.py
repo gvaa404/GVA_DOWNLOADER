@@ -72,13 +72,15 @@ class Navigation(unittest.TestCase):
         import shutil
         import subprocess
         with tempfile.TemporaryDirectory() as tmp:
-            script = shutil.copy(gva.__file__, tmp)
+            # Start at the menu so an optional FFmpeg warning cannot consume the first key.
+            shutil.copy(gva.__file__, Path(tmp) / "downloader.py")
             # Every submenu must return immediately, without a second Enter.
             inputs = ["1", "0", "2", "0", "3", "0", "4", "0", "5", "0", "6", "0",
                       "7", "2", "0", "6", "0", "0", "8", "1", "0", "5", "0", "0",
                       "9", "0", "0"]
             result = subprocess.run(
-                [sys.executable, "-X", "utf8", script], cwd=tmp,
+                [sys.executable, "-X", "utf8", "-c",
+                 "from downloader import Application; Application().main_loop()"], cwd=tmp,
                 input="\n".join(inputs) + "\n", capture_output=True, encoding="utf-8",
                 timeout=20, check=True,
             )
